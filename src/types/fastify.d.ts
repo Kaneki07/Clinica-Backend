@@ -1,5 +1,6 @@
 import type { User } from '@prisma/client';
 import type { preHandlerHookHandler } from 'fastify';
+import type { Permission } from '../lib/constants.js';
 import '@fastify/jwt';
 
 declare module '@fastify/jwt' {
@@ -17,5 +18,6 @@ declare module 'fastify' {
   interface FastifyInstance {
     authenticate: preHandlerHookHandler;
     requireRoles: (...roles: string[]) => preHandlerHookHandler;
+    requirePermission: (...permissions: Permission[]) => preHandlerHookHandler;
   }
 }

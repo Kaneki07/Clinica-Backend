@@ -58,12 +58,35 @@ GET {{baseUrl}}/doctors
 ### Listar disponibilidad de doctores
 GET {{baseUrl}}/doctors/status
 
-### Cambiar disponibilidad (doctor/admin/recepción)
+### Cambiar estado de consulta (doctor/admin)
 PATCH {{baseUrl}}/doctors/{{doctorId}}/status
 Content-Type: {{contentType}}
 
 {
-  "status": "en_consulta"
+  "inConsultation": true
+}
+
+### Listar especialidades
+GET {{baseUrl}}/specialties
+
+### Agregar especialidad (admin)
+POST {{baseUrl}}/specialties
+Content-Type: {{contentType}}
+
+{
+  "name": "Nutrición"
+}
+
+### Configuración de la clínica
+GET {{baseUrl}}/settings
+
+### Actualizar límites (admin)
+PATCH {{baseUrl}}/settings
+Content-Type: {{contentType}}
+
+{
+  "dailyPatientLimit": 30,
+  "maxAdminAccounts": 2
 }
 
 ### Listar pacientes
@@ -75,6 +98,7 @@ POST {{baseUrl}}/patients
 Content-Type: {{contentType}}
 
 {
+  "ciType": "V",
   "ci": "14523678",
   "name": "Carlos",
   "lastName": "Mendoza",
@@ -89,6 +113,7 @@ POST {{baseUrl}}/patients
 Content-Type: {{contentType}}
 
 {
+  "ciType": "NP",
   "name": "Sofía",
   "lastName": "Martínez",
   "birthDate": "2018-05-30",
@@ -96,6 +121,15 @@ Content-Type: {{contentType}}
   "isMinor": true,
   "guardianName": "Elena Martínez",
   "guardianCi": "15667788"
+}
+
+### Consultar cita por cédula y marcar presente (recepción)
+POST {{baseUrl}}/reception/check-in
+Content-Type: {{contentType}}
+
+{
+  "ciType": "V",
+  "ci": "14523678"
 }
 
 ### Listar citas

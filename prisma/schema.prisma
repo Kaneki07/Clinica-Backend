@@ -23,10 +23,13 @@ model User {
   area         String?
   phone        String?
   active       Boolean  @default(true)
+  permissions  String[] @default([])
+  patientLimit Int?
   createdAt    DateTime @default(now())
 
   createdAppointments Appointment[]  @relation("AppointmentCreatedBy")
   doctorAppointments  Appointment[]  @relation("AppointmentDoctor")
+  registeredPatients  Patient[]      @relation("PatientRegisteredBy")
   notifications       Notification[]
   doctorStatus        DoctorStatus?
 
@@ -37,6 +40,7 @@ model User {
 model Patient {
   id           String    @id @default(uuid())
   ci           String?   @unique
+  ciType       String? // V | E | J | P | NP
   name         String
   lastName     String
   birthDate    DateTime?
@@ -45,27 +49,33 @@ model Patient {
   isMinor      Boolean   @default(false)
   guardianName String?
   guardianCi   String?
+  registeredBy String?
   createdAt    DateTime  @default(now())
 
-  appointments Appointment[]
+  appointments      Appointment[]
+  registeredByUser  User?         @relation("PatientRegisteredBy", fields: [registeredBy], references: [id], onDelete: SetNull)
 
   @@index([lastName, name])
+  @@index([registeredBy])
   @@map("patients")
 }
 
 model Appointment {
-  id        String   @id @default(uuid())
-  patientId String
-  doctorId  String
-  specialty String
-  date      DateTime
-  time      String // HH:mm
-  note      String?
-  status    String   @default("pendiente")
-  order     Int      @default(0)
-  createdBy String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(uuid())
+  patientId     String
+  doctorId      String
+  specialty     String
+  date          DateTime
+  time          String // HH:mm
+  note          String?
+  status        String   @default("pendiente")
+  order         Int      @default(0)
+  recurrence    String   @default("none") // none | daily | weekly | biweekly | monthly
+  recurrenceEnd DateTime?
+  seriesId      String?
+  createdBy     String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   patient       Patient        @relation(fields: [patientId], references: [id], onDelete: Cascade)
   doctor        User           @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
@@ -75,6 +85,7 @@ model Appointment {
   @@index([date, time])
   @@index([doctorId, date, order])
   @@index([patientId])
+  @@index([seriesId])
   @@map("appointments")
 }
 
@@ -96,11 +107,29 @@ model Notification {
 }
 
 model DoctorStatus {
-  doctorId  String   @id
-  status    String   @default("disponible")
-  updatedAt DateTime @updatedAt
+  doctorId        String   @id
+  inConsultation  Boolean  @default(false)
+  updatedAt       DateTime @updatedAt
 
   doctor User @relation(fields: [doctorId], references: [id], onDelete: Cascade)
 
   @@map("doctor_statuses")
+}
+
+model Specialty {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@map("specialties")
+}
+
+model ClinicSettings {
+  id                String   @id @default("default")
+  dailyPatientLimit Int      @default(30)
+  maxAdminAccounts  Int      @default(2)
+  updatedAt         DateTime @updatedAt
+
+  @@map("clinic_settings")
 }

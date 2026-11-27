@@ -6,6 +6,10 @@ import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
 import { Prisma } from '@prisma/client';
 import { env } from './env.js';
+import {
+  accountHasPermission,
+  type Permission,
+} from './lib/constants.js';
 import { HttpError } from './lib/http-errors.js';
 import { prisma } from './lib/prisma.js';
 import { authRoutes } from './routes/auth.routes.js';
@@ -13,6 +17,9 @@ import { appointmentsRoutes } from './routes/appointments.routes.js';
 import { doctorsRoutes } from './routes/doctors.routes.js';
 import { notificationsRoutes } from './routes/notifications.routes.js';
 import { patientsRoutes } from './routes/patients.routes.js';
+import { receptionRoutes } from './routes/reception.routes.js';
+import { settingsRoutes } from './routes/settings.routes.js';
+import { specialtiesRoutes } from './routes/specialties.routes.js';
 import { usersRoutes } from './routes/users.routes.js';
 
 export async function buildApp() {
@@ -98,6 +105,27 @@ export async function buildApp() {
     };
   });
 
+  app.decorate('requirePermission', (...permissions: Permission[]) => {
+    return async (request, reply) => {
+      if (!request.currentUser) {
+        await reply.code(401).send({ message: 'No autenticado.' });
+        return;
+      }
+
+      if (request.currentUser.role === 'admin') return;
+
+      const allowed = permissions.some((permission) =>
+        accountHasPermission(request.currentUser, permission),
+      );
+
+      if (!allowed) {
+        await reply
+          .code(403)
+          .send({ message: 'No tienes permisos para esta acción.' });
+      }
+    };
+  });
+
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error.validation) {
       return reply.code(400).send({
@@ -159,6 +187,9 @@ export async function buildApp() {
   await app.register(patientsRoutes, { prefix: '/api' });
   await app.register(appointmentsRoutes, { prefix: '/api' });
   await app.register(notificationsRoutes, { prefix: '/api' });
+  await app.register(receptionRoutes, { prefix: '/api' });
+  await app.register(settingsRoutes, { prefix: '/api' });
+  await app.register(specialtiesRoutes, { prefix: '/api' });
 
   return app;
 }

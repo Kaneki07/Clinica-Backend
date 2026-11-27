@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import type { DoctorAvailability } from '../lib/constants.js';
 import { badRequest, forbidden, notFound } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -8,19 +7,16 @@ import {
 } from '../lib/serializers.js';
 
 interface StatusBody {
-  status: DoctorAvailability;
+  inConsultation: boolean;
 }
 
 const statusSchema = {
   body: {
     type: 'object',
     additionalProperties: false,
-    required: ['status'],
+    required: ['inConsultation'],
     properties: {
-      status: {
-        type: 'string',
-        enum: ['disponible', 'en_consulta', 'ausente'],
-      },
+      inConsultation: { type: 'boolean' },
     },
   },
 } as const;
@@ -52,7 +48,10 @@ export async function doctorsRoutes(app: FastifyInstance) {
   app.patch<{ Params: { id: string }; Body: StatusBody }>(
     '/doctors/:id/status',
     {
-      preHandler: [app.authenticate],
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('doctors.manage'),
+      ],
       schema: statusSchema,
     },
     async (request, reply) => {
@@ -74,10 +73,19 @@ export async function doctorsRoutes(app: FastifyInstance) {
         throw forbidden('Solo puedes cambiar tu propia disponibilidad.');
       }
 
+      if (request.currentUser.role === 'recepcion') {
+        throw forbidden(
+          'Recepción no puede cambiar la disponibilidad de los doctores.',
+        );
+      }
+
       await prisma.doctorStatus.upsert({
         where: { doctorId: id },
-        update: { status: request.body.status },
-        create: { doctorId: id, status: request.body.status },
+        update: { inConsultation: request.body.inConsultation },
+        create: {
+          doctorId: id,
+          inConsultation: request.body.inConsultation,
+        },
       });
 
       return reply.code(204).send();

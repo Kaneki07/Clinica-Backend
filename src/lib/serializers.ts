@@ -5,6 +5,10 @@ import type {
   Patient,
   User,
 } from '@prisma/client';
+import {
+  effectivePermissions,
+  type Permission,
+} from './constants.js';
 
 export interface UserDto {
   id: string;
@@ -17,6 +21,8 @@ export interface UserDto {
   area?: string;
   phone?: string;
   active: boolean;
+  permissions: Permission[];
+  patientLimit?: number;
   createdAt: string;
 }
 
@@ -27,28 +33,66 @@ export function toUserDto(user: User): UserDto {
     specialty: rest.specialty ?? undefined,
     area: rest.area ?? undefined,
     phone: rest.phone ?? undefined,
+    permissions: effectivePermissions(user.role, user.permissions),
+    patientLimit: rest.patientLimit ?? undefined,
     createdAt: rest.createdAt.toISOString(),
   };
 }
 
-export function toPatientDto(patient: Patient) {
+type PatientWithRegistrar = Patient & {
+  registeredByUser?: { name: string; lastName: string } | null;
+};
+
+export function toPatientDto(patient: PatientWithRegistrar) {
+  const { registeredByUser, ...rest } = patient;
   return {
-    ...patient,
+    ...rest,
     birthDate: patient.birthDate
       ? patient.birthDate.toISOString().slice(0, 10)
       : null,
+    ciType: patient.ciType ?? (patient.ci ? undefined : 'NP'),
     guardianName: patient.guardianName ?? undefined,
     guardianCi: patient.guardianCi ?? undefined,
     phone: patient.phone ?? undefined,
+    registeredById: patient.registeredBy ?? undefined,
+    registeredByName: registeredByUser
+      ? `${registeredByUser.name} ${registeredByUser.lastName}`.trim()
+      : undefined,
     createdAt: patient.createdAt.toISOString(),
   };
 }
 
-export function toAppointmentDto(appointment: Appointment) {
+type AppointmentWithRelations = Appointment & {
+  patient?: {
+    name: string;
+    lastName: string;
+    ci: string | null;
+    ciType: string | null;
+  } | null;
+  doctor?: { name: string; lastName: string; specialty: string | null } | null;
+  createdByUser?: { name: string; lastName: string } | null;
+};
+
+export function toAppointmentDto(appointment: AppointmentWithRelations) {
+  const { patient, doctor, createdByUser, ...rest } = appointment;
   return {
-    ...appointment,
+    ...rest,
     date: appointment.date.toISOString().slice(0, 10),
+    recurrenceEnd: appointment.recurrenceEnd
+      ? appointment.recurrenceEnd.toISOString().slice(0, 10)
+      : undefined,
+    seriesId: appointment.seriesId ?? undefined,
     note: appointment.note ?? undefined,
+    patientName: patient?.name,
+    patientLastName: patient?.lastName,
+    patientCi: patient?.ci ?? undefined,
+    patientCiType: patient?.ciType ?? (patient?.ci ? undefined : 'NP'),
+    doctorName: doctor?.name,
+    doctorLastName: doctor?.lastName,
+    doctorSpecialty: doctor?.specialty ?? undefined,
+    createdByName: createdByUser
+      ? `${createdByUser.name} ${createdByUser.lastName}`.trim()
+      : undefined,
     createdAt: appointment.createdAt.toISOString(),
     updatedAt: appointment.updatedAt.toISOString(),
   };

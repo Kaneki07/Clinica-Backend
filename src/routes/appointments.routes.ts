@@ -1,7 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { AppointmentStatus } from '../lib/constants.js';
+import type {
+  AppointmentStatus,
+  Recurrence,
+} from '../lib/constants.js';
 import {
+  accountHasPermission,
   isAppointmentStatus,
+  isRecurrence,
   STATUS_TRANSITIONS,
 } from '../lib/constants.js';
 import {
@@ -12,7 +18,13 @@ import {
 } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toAppointmentDto } from '../lib/serializers.js';
-import { isTime, parseDateOnly } from '../lib/validation.js';
+import { getClinicSettings } from '../lib/settings.js';
+import {
+  isTime,
+  parseDateOnly,
+  recurrenceDates,
+  todayDateOnly,
+} from '../lib/validation.js';
 
 interface ListQuery {
   date?: string;
@@ -27,16 +39,30 @@ interface CreateAppointmentBody {
   time: string;
   note?: string;
   specialty?: string;
-  createdBy?: string;
+  recurrence?: Recurrence;
+  recurrenceCount?: number;
+  recurrenceEnd?: string;
 }
 
-interface UpdateStatusBody {
-  status: AppointmentStatus;
+interface UpdateAppointmentBody {
+  status?: AppointmentStatus;
+  date?: string;
+  time?: string;
+  doctorId?: string;
+  note?: string;
+  specialty?: string;
+  applyToSeries?: boolean;
 }
 
-interface OrderBody {
-  direction: 'up' | 'down';
+interface DeleteQuery {
+  scope?: 'single' | 'series';
 }
+
+const appointmentInclude = {
+  patient: { select: { name: true, lastName: true, ci: true, ciType: true } },
+  doctor: { select: { name: true, lastName: true, specialty: true } },
+  createdByUser: { select: { name: true, lastName: true } },
+} as const;
 
 const listSchema = {
   querystring: {
@@ -72,16 +98,20 @@ const createSchema = {
       time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
       note: { type: 'string', maxLength: 500 },
       specialty: { type: 'string', maxLength: 80 },
-      createdBy: { type: 'string' },
+      recurrence: {
+        type: 'string',
+        enum: ['none', 'daily', 'weekly', 'biweekly', 'monthly'],
+      },
+      recurrenceCount: { type: 'integer', minimum: 1, maximum: 52 },
+      recurrenceEnd: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
     },
   },
 } as const;
 
-const statusSchema = {
+const updateSchema = {
   body: {
     type: 'object',
     additionalProperties: false,
-    required: ['status'],
     properties: {
       status: {
         type: 'string',
@@ -94,6 +124,12 @@ const statusSchema = {
           'no_asistio',
         ],
       },
+      date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+      time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
+      doctorId: { type: 'string' },
+      note: { type: 'string', maxLength: 500 },
+      specialty: { type: 'string', maxLength: 80 },
+      applyToSeries: { type: 'boolean' },
     },
   },
 } as const;
@@ -109,6 +145,44 @@ const orderSchema = {
   },
 } as const;
 
+async function assertDailyCapacity(date: Date, ignoreIds: string[] = []) {
+  const settings = await getClinicSettings();
+  const count = await prisma.appointment.count({
+    where: {
+      date,
+      status: { notIn: ['cancelada', 'no_asistio'] },
+      ...(ignoreIds.length > 0 ? { id: { notIn: ignoreIds } } : {}),
+    },
+  });
+
+  if (count >= settings.dailyPatientLimit) {
+    throw conflict(
+      `Se alcanzó el límite de ${settings.dailyPatientLimit} pacientes para ese día.`,
+    );
+  }
+}
+
+async function assertDoctorSlot(
+  doctorId: string,
+  date: Date,
+  time: string,
+  ignoreIds: string[] = [],
+) {
+  const duplicate = await prisma.appointment.findFirst({
+    where: {
+      doctorId,
+      date,
+      time,
+      status: { notIn: ['cancelada', 'no_asistio'] },
+      ...(ignoreIds.length > 0 ? { id: { notIn: ignoreIds } } : {}),
+    },
+  });
+
+  if (duplicate) {
+    throw conflict('El doctor ya tiene una cita activa en esa fecha y hora.');
+  }
+}
+
 export async function appointmentsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: ListQuery }>(
     '/appointments',
@@ -117,7 +191,11 @@ export async function appointmentsRoutes(app: FastifyInstance) {
       schema: listSchema,
     },
     async (request) => {
-      const { date, doctorId, status } = request.query;
+      const { doctorId, status } = request.query;
+      const isReception = request.currentUser.role === 'recepcion';
+      const date = isReception
+        ? todayDateOnly()
+        : request.query.date || undefined;
 
       const appointments = await prisma.appointment.findMany({
         where: {
@@ -125,6 +203,7 @@ export async function appointmentsRoutes(app: FastifyInstance) {
           ...(doctorId ? { doctorId } : {}),
           ...(status && isAppointmentStatus(status) ? { status } : {}),
         },
+        include: appointmentInclude,
         orderBy: [{ date: 'asc' }, { time: 'asc' }, { order: 'asc' }],
       });
 
@@ -135,7 +214,10 @@ export async function appointmentsRoutes(app: FastifyInstance) {
   app.post<{ Body: CreateAppointmentBody }>(
     '/appointments',
     {
-      preHandler: [app.authenticate, app.requireRoles('admin')],
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('appointments.create'),
+      ],
       schema: createSchema,
     },
     async (request, reply) => {
@@ -166,52 +248,76 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         throw badRequest('El doctor seleccionado no está activo.');
       }
 
-      const duplicate = await prisma.appointment.findFirst({
-        where: {
-          doctorId: doctor.id,
-          date,
-          time: body.time,
-          status: { notIn: ['cancelada', 'no_asistio'] },
-        },
-      });
+      const recurrence: Recurrence =
+        body.recurrence && isRecurrence(body.recurrence)
+          ? body.recurrence
+          : 'none';
+      const recurrenceEnd = body.recurrenceEnd
+        ? parseDateOnly(body.recurrenceEnd)
+        : null;
 
-      if (duplicate) {
-        throw conflict(
-          'El doctor ya tiene una cita activa en esa fecha y hora.',
+      if (recurrenceEnd && recurrenceEnd.getTime() < date.getTime()) {
+        throw badRequest(
+          'La fecha de fin de la periodicidad no puede ser anterior al inicio.',
         );
       }
 
-      const aggregate = await prisma.appointment.aggregate({
-        where: { doctorId: doctor.id, date },
-        _max: { order: true },
-      });
+      const dates = recurrenceDates(
+        date,
+        recurrence,
+        body.recurrenceCount ?? (recurrenceEnd ? 52 : 1),
+        recurrenceEnd,
+      );
 
-      const appointment = await prisma.appointment.create({
-        data: {
-          patientId: patient.id,
-          doctorId: doctor.id,
-          specialty:
-            body.specialty?.trim() ||
-            doctor.specialty ||
-            'Medicina General',
-          date,
-          time: body.time,
-          note: body.note?.trim() || undefined,
-          status: 'pendiente',
-          order: (aggregate._max.order ?? 0) + 1,
-          createdBy: request.currentUser.id,
-        },
-      });
+      for (const currentDate of dates) {
+        await assertDoctorSlot(doctor.id, currentDate, body.time);
+        await assertDailyCapacity(currentDate);
+      }
 
-      return reply.code(201).send(toAppointmentDto(appointment));
+      const seriesId = dates.length > 1 ? randomUUID() : null;
+      const specialty =
+        body.specialty?.trim() || doctor.specialty || 'Medicina General';
+      const created = [];
+
+      for (const currentDate of dates) {
+        const aggregate = await prisma.appointment.aggregate({
+          where: { doctorId: doctor.id, date: currentDate },
+          _max: { order: true },
+        });
+
+        const appointment = await prisma.appointment.create({
+          data: {
+            patientId: patient.id,
+            doctorId: doctor.id,
+            specialty,
+            date: currentDate,
+            time: body.time,
+            note: body.note?.trim() || undefined,
+            status: 'pendiente',
+            order: (aggregate._max.order ?? 0) + 1,
+            recurrence,
+            recurrenceEnd,
+            seriesId,
+            createdBy: request.currentUser.id,
+          },
+          include: appointmentInclude,
+        });
+
+        created.push(appointment);
+      }
+
+      return reply.code(201).send({
+        ...toAppointmentDto(created[0]),
+        seriesCount: created.length,
+      });
     },
   );
 
-  app.patch<{ Params: { id: string }; Body: UpdateStatusBody }>(
+  app.patch<{ Params: { id: string }; Body: UpdateAppointmentBody }>(
     '/appointments/:id',
     {
       preHandler: [app.authenticate],
-      schema: statusSchema,
+      schema: updateSchema,
     },
     async (request, reply) => {
       const appointment = await prisma.appointment.findUnique({
@@ -222,59 +328,181 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         throw notFound('La cita indicada no existe.');
       }
 
-      const nextStatus = request.body.status;
-      const currentStatus = appointment.status as AppointmentStatus;
+      const body = request.body;
       const role = request.currentUser.role;
+      const hasScheduleChanges =
+        body.date !== undefined ||
+        body.time !== undefined ||
+        body.doctorId !== undefined ||
+        body.note !== undefined ||
+        body.specialty !== undefined;
 
-      if (role === 'doctor') {
-        if (!['en_sala', 'atendida'].includes(nextStatus)) {
-          throw forbidden(
-            'El doctor solo puede pasar al paciente a sala o marcarlo como atendido.',
-          );
+      if (body.status !== undefined) {
+        if (!isAppointmentStatus(body.status)) {
+          throw badRequest('El estado indicado no es válido.');
         }
-      }
 
-      if (role === 'recepcion') {
         if (
-          ![
-            'confirmada',
-            'en_sala',
-            'atendida',
-            'cancelada',
-            'no_asistio',
-          ].includes(nextStatus)
+          role !== 'admin' &&
+          !accountHasPermission(request.currentUser, 'appointments.manage')
         ) {
           throw forbidden(
-            'Recepción no puede asignar ese estado a la cita.',
+            'Tu cuenta no tiene permiso para gestionar las citas.',
+          );
+        }
+
+        const nextStatus = body.status;
+        const currentStatus = appointment.status as AppointmentStatus;
+
+        if (role === 'doctor') {
+          if (!['en_sala', 'atendida'].includes(nextStatus)) {
+            throw forbidden(
+              'El doctor solo puede pasar al paciente a sala o marcarlo como atendido.',
+            );
+          }
+        }
+
+        if (role === 'recepcion') {
+          if (
+            ![
+              'confirmada',
+              'en_sala',
+              'atendida',
+              'cancelada',
+              'no_asistio',
+            ].includes(nextStatus)
+          ) {
+            throw forbidden(
+              'Recepción no puede asignar ese estado a la cita.',
+            );
+          }
+        }
+
+        if (!['admin', 'doctor', 'recepcion'].includes(role)) {
+          throw forbidden();
+        }
+
+        if (!STATUS_TRANSITIONS[currentStatus]?.includes(nextStatus)) {
+          throw badRequest(
+            `No se puede cambiar una cita de "${currentStatus}" a "${nextStatus}".`,
           );
         }
       }
 
-      if (!['admin', 'doctor', 'recepcion'].includes(role)) {
-        throw forbidden();
+      if (hasScheduleChanges && role !== 'admin') {
+        throw forbidden('Solo administración puede ajustar una cita.');
       }
 
-      if (!STATUS_TRANSITIONS[currentStatus]?.includes(nextStatus)) {
-        throw badRequest(
-          `No se puede cambiar una cita de "${currentStatus}" a "${nextStatus}".`,
-        );
+      if (hasScheduleChanges) {
+        if (body.time !== undefined && !isTime(body.time)) {
+          throw badRequest('La hora debe tener el formato HH:mm.');
+        }
+
+        const nextDate =
+          body.date !== undefined ? parseDateOnly(body.date) : appointment.date;
+        const nextTime = body.time ?? appointment.time;
+        const nextDoctorId = body.doctorId ?? appointment.doctorId;
+
+        if (body.doctorId !== undefined) {
+          const doctor = await prisma.user.findUnique({
+            where: { id: body.doctorId },
+          });
+          if (!doctor || doctor.role !== 'doctor' || !doctor.active) {
+            throw notFound('El doctor indicado no existe o está inactivo.');
+          }
+        }
+
+        if (body.applyToSeries && appointment.seriesId) {
+          const series = await prisma.appointment.findMany({
+            where: { seriesId: appointment.seriesId },
+            orderBy: { date: 'asc' },
+          });
+
+          const dayDelta = Math.round(
+            (nextDate.getTime() - appointment.date.getTime()) /
+              (24 * 60 * 60 * 1000),
+          );
+
+          for (const item of series) {
+            const shifted = new Date(item.date.getTime());
+            shifted.setUTCDate(shifted.getUTCDate() + dayDelta);
+
+            await assertDoctorSlot(
+              nextDoctorId,
+              shifted,
+              nextTime,
+              series.map((entry) => entry.id),
+            );
+            await assertDailyCapacity(
+              shifted,
+              series.map((entry) => entry.id),
+            );
+          }
+
+          await prisma.$transaction(
+            series.map((item) => {
+              const shifted = new Date(item.date.getTime());
+              shifted.setUTCDate(shifted.getUTCDate() + dayDelta);
+              return prisma.appointment.update({
+                where: { id: item.id },
+                data: {
+                  date: shifted,
+                  time: nextTime,
+                  ...(body.doctorId !== undefined
+                    ? { doctorId: nextDoctorId }
+                    : {}),
+                  ...(body.specialty !== undefined
+                    ? { specialty: body.specialty.trim() }
+                    : {}),
+                },
+              });
+            }),
+          );
+        } else {
+          await assertDoctorSlot(
+            nextDoctorId,
+            nextDate,
+            nextTime,
+            [appointment.id],
+          );
+          await assertDailyCapacity(nextDate, [appointment.id]);
+
+          await prisma.appointment.update({
+            where: { id: appointment.id },
+            data: {
+              date: nextDate,
+              time: nextTime,
+              ...(body.doctorId !== undefined
+                ? { doctorId: nextDoctorId }
+                : {}),
+              ...(body.note !== undefined
+                ? { note: body.note.trim() || null }
+                : {}),
+              ...(body.specialty !== undefined
+                ? { specialty: body.specialty.trim() }
+                : {}),
+            },
+          });
+        }
       }
 
-      await prisma.appointment.update({
-        where: { id: appointment.id },
-        data: { status: nextStatus },
-      });
+      if (body.status !== undefined) {
+        await prisma.appointment.update({
+          where: { id: appointment.id },
+          data: { status: body.status },
+        });
+      }
 
       return reply.code(204).send();
     },
   );
 
-  app.patch<{ Params: { id: string }; Body: OrderBody }>(
+  app.patch<{ Params: { id: string }; Body: { direction: 'up' | 'down' } }>(
     '/appointments/:id/order',
     {
       preHandler: [
         app.authenticate,
-        app.requireRoles('admin', 'doctor'),
+        app.requirePermission('appointments.manage'),
       ],
       schema: orderSchema,
     },
@@ -319,9 +547,14 @@ export async function appointmentsRoutes(app: FastifyInstance) {
     },
   );
 
-  app.delete<{ Params: { id: string } }>(
+  app.delete<{ Params: { id: string }; Querystring: DeleteQuery }>(
     '/appointments/:id',
-    { preHandler: [app.authenticate, app.requireRoles('admin')] },
+    {
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('appointments.delete'),
+      ],
+    },
     async (request, reply) => {
       const appointment = await prisma.appointment.findUnique({
         where: { id: request.params.id },
@@ -331,7 +564,14 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         throw notFound('La cita indicada no existe.');
       }
 
-      await prisma.appointment.delete({ where: { id: appointment.id } });
+      if (request.query.scope === 'series' && appointment.seriesId) {
+        await prisma.appointment.deleteMany({
+          where: { seriesId: appointment.seriesId },
+        });
+      } else {
+        await prisma.appointment.delete({ where: { id: appointment.id } });
+      }
+
       return reply.code(204).send();
     },
   );

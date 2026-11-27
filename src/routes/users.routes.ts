@@ -1,9 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import type { CreatableRole } from '../lib/constants.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+  type Permission,
+} from '../lib/constants.js';
 import { badRequest, conflict, notFound } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toUserDto } from '../lib/serializers.js';
+import { getClinicSettings } from '../lib/settings.js';
 import { normalizeEmail } from '../lib/validation.js';
 
 interface CreateUserBody {
@@ -16,10 +22,14 @@ interface CreateUserBody {
   area?: string;
   phone?: string;
   password: string;
+  permissions?: Permission[];
+  patientLimit?: number | null;
 }
 
 interface UpdateUserBody {
-  active: boolean;
+  active?: boolean;
+  permissions?: Permission[];
+  patientLimit?: number | null;
 }
 
 const createUserSchema = {
@@ -32,11 +42,20 @@ const createUserSchema = {
       name: { type: 'string', minLength: 1, maxLength: 80 },
       lastName: { type: 'string', minLength: 1, maxLength: 80 },
       email: { type: 'string', minLength: 5, maxLength: 120 },
-      role: { type: 'string', enum: ['doctor', 'recepcion'] },
+      role: { type: 'string', enum: ['admin', 'doctor', 'recepcion'] },
       specialty: { type: 'string', maxLength: 80 },
       area: { type: 'string', maxLength: 80 },
       phone: { type: 'string', maxLength: 30 },
       password: { type: 'string', minLength: 8, maxLength: 200 },
+      permissions: {
+        type: 'array',
+        items: { type: 'string', enum: [...PERMISSIONS] },
+      },
+      patientLimit: {
+        type: ['integer', 'null'],
+        minimum: 0,
+        maximum: 100000,
+      },
     },
   },
 } as const;
@@ -45,9 +64,17 @@ const updateUserSchema = {
   body: {
     type: 'object',
     additionalProperties: false,
-    required: ['active'],
     properties: {
       active: { type: 'boolean' },
+      permissions: {
+        type: 'array',
+        items: { type: 'string', enum: [...PERMISSIONS] },
+      },
+      patientLimit: {
+        type: ['integer', 'null'],
+        minimum: 0,
+        maximum: 100000,
+      },
     },
   },
 } as const;
@@ -79,6 +106,19 @@ export async function usersRoutes(app: FastifyInstance) {
         throw badRequest('La especialidad es obligatoria para un doctor.');
       }
 
+      if (body.role === 'admin') {
+        const settings = await getClinicSettings();
+        const adminCount = await prisma.user.count({
+          where: { role: 'admin', active: true },
+        });
+
+        if (adminCount >= settings.maxAdminAccounts) {
+          throw badRequest(
+            `Solo se permiten ${settings.maxAdminAccounts} cuentas de administrador activas.`,
+          );
+        }
+      }
+
       const existing = await prisma.user.findFirst({
         where: {
           OR: [{ email }, { ci }],
@@ -94,6 +134,12 @@ export async function usersRoutes(app: FastifyInstance) {
       }
 
       const passwordHash = await bcrypt.hash(body.password, 12);
+      const permissions =
+        body.role === 'admin'
+          ? [...PERMISSIONS]
+          : body.permissions && body.permissions.length > 0
+            ? body.permissions
+            : DEFAULT_ROLE_PERMISSIONS[body.role];
 
       const user = await prisma.user.create({
         data: {
@@ -111,6 +157,9 @@ export async function usersRoutes(app: FastifyInstance) {
               : undefined,
           phone: body.phone?.trim() || undefined,
           active: true,
+          permissions,
+          patientLimit:
+            body.role === 'admin' ? null : (body.patientLimit ?? null),
         },
       });
 
@@ -132,19 +181,42 @@ export async function usersRoutes(app: FastifyInstance) {
         throw notFound('La cuenta indicada no existe.');
       }
 
-      if (user.role === 'admin') {
-        throw badRequest(
-          'Las cuentas administrativas no se pueden desactivar desde este panel.',
-        );
+      if (user.id === request.currentUser.id && request.body.active === false) {
+        throw badRequest('No puedes desactivar tu propia cuenta.');
       }
 
-      if (user.id === request.currentUser.id) {
-        throw badRequest('No puedes desactivar tu propia cuenta.');
+      if (user.role === 'admin') {
+        if (request.body.active === false) {
+          throw badRequest(
+            'Las cuentas administrativas no se pueden desactivar desde este panel.',
+          );
+        }
+
+        if (
+          request.body.permissions !== undefined ||
+          request.body.patientLimit !== undefined
+        ) {
+          throw badRequest(
+            'Los permisos de una cuenta administradora no se pueden modificar.',
+          );
+        }
       }
 
       await prisma.user.update({
         where: { id },
-        data: { active: request.body.active },
+        data: {
+          ...(request.body.active !== undefined
+            ? { active: request.body.active }
+            : {}),
+          ...(request.body.permissions !== undefined &&
+          user.role !== 'admin'
+            ? { permissions: request.body.permissions }
+            : {}),
+          ...(request.body.patientLimit !== undefined &&
+          user.role !== 'admin'
+            ? { patientLimit: request.body.patientLimit }
+            : {}),
+        },
       });
 
       return reply.code(204).send();

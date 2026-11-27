@@ -1,7 +1,7 @@
 export const ROLES = ['admin', 'doctor', 'recepcion'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const CREATABLE_ROLES = ['doctor', 'recepcion'] as const;
+export const CREATABLE_ROLES = ['admin', 'doctor', 'recepcion'] as const;
 export type CreatableRole = (typeof CREATABLE_ROLES)[number];
 
 export const APPOINTMENT_STATUSES = [
@@ -21,12 +21,78 @@ export const NOTIFICATION_TYPES = [
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
-export const DOCTOR_AVAILABILITIES = [
-  'disponible',
-  'en_consulta',
-  'ausente',
+export const CI_TYPES = ['V', 'E', 'J', 'P', 'NP'] as const;
+export type CiType = (typeof CI_TYPES)[number];
+
+export const RECURRENCES = [
+  'none',
+  'daily',
+  'weekly',
+  'biweekly',
+  'monthly',
 ] as const;
-export type DoctorAvailability = (typeof DOCTOR_AVAILABILITIES)[number];
+export type Recurrence = (typeof RECURRENCES)[number];
+
+export const PERMISSIONS = [
+  'patients.create',
+  'patients.viewAll',
+  'patients.delete',
+  'appointments.create',
+  'appointments.manage',
+  'appointments.delete',
+  'users.manage',
+  'settings.manage',
+  'reception.checkin',
+  'doctors.manage',
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+export const PERMISSION_LABELS: Record<Permission, string> = {
+  'patients.create': 'Registrar pacientes',
+  'patients.viewAll': 'Ver todos los pacientes',
+  'patients.delete': 'Eliminar pacientes',
+  'appointments.create': 'Registrar citas',
+  'appointments.manage': 'Gestionar la cola de citas',
+  'appointments.delete': 'Eliminar citas',
+  'users.manage': 'Administrar cuentas',
+  'settings.manage': 'Cambiar configuración',
+  'reception.checkin': 'Confirmar llegada de pacientes',
+  'doctors.manage': 'Cambiar disponibilidad médica',
+};
+
+export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
+  admin: [...PERMISSIONS],
+  doctor: ['patients.viewAll', 'appointments.manage', 'doctors.manage'],
+  recepcion: ['patients.create', 'appointments.manage', 'reception.checkin'],
+};
+
+export function isPermission(value: unknown): value is Permission {
+  return (
+    typeof value === 'string' &&
+    (PERMISSIONS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Devuelve los permisos efectivos de una cuenta. Los administradores siempre
+ * cuentan con todos los permisos y el resto usa los permisos guardados.
+ */
+export function effectivePermissions(
+  role: string,
+  permissions: string[] | null | undefined,
+): Permission[] {
+  if (role === 'admin') return [...PERMISSIONS];
+  return (permissions ?? []).filter(isPermission);
+}
+
+export function accountHasPermission(
+  account: { role: string; permissions?: string[] | null },
+  permission: Permission,
+): boolean {
+  return effectivePermissions(account.role, account.permissions).includes(
+    permission,
+  );
+}
 
 export const ACTIVE_APPOINTMENT_STATUSES: AppointmentStatus[] = [
   'pendiente',
@@ -50,7 +116,7 @@ export const STATUS_TRANSITIONS: Record<
 };
 
 export const ROLE_LABELS: Record<Role, string> = {
-  admin: 'Historias Médicas',
+  admin: 'Administración',
   doctor: 'Doctor',
   recepcion: 'Recepción',
 };
@@ -77,11 +143,13 @@ export function isNotificationType(
   );
 }
 
-export function isDoctorAvailability(
-  value: unknown,
-): value is DoctorAvailability {
+export function isCiType(value: unknown): value is CiType {
+  return typeof value === 'string' && (CI_TYPES as readonly string[]).includes(value);
+}
+
+export function isRecurrence(value: unknown): value is Recurrence {
   return (
     typeof value === 'string' &&
-    (DOCTOR_AVAILABILITIES as readonly string[]).includes(value)
+    (RECURRENCES as readonly string[]).includes(value)
   );
 }

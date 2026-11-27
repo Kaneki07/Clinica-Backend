@@ -1,11 +1,22 @@
 import type { FastifyInstance } from 'fastify';
-import { badRequest, conflict, notFound } from '../lib/http-errors.js';
+import type { CiType } from '../lib/constants.js';
+import {
+  accountHasPermission,
+  isCiType,
+} from '../lib/constants.js';
+import { badRequest, conflict, forbidden, notFound } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toPatientDto } from '../lib/serializers.js';
-import { ageFromDate, parseDateOnly } from '../lib/validation.js';
+import {
+  ageFromDate,
+  normalizeCi,
+  parseDateOnly,
+  todayDateOnly,
+} from '../lib/validation.js';
 
 interface CreatePatientBody {
   ci?: string;
+  ciType?: CiType;
   name: string;
   lastName: string;
   birthDate?: string;
@@ -23,6 +34,7 @@ const createPatientSchema = {
     required: ['name', 'lastName', 'area'],
     properties: {
       ci: { type: 'string', maxLength: 30 },
+      ciType: { type: 'string', enum: ['V', 'E', 'J', 'P', 'NP'] },
       name: { type: 'string', minLength: 1, maxLength: 80 },
       lastName: { type: 'string', minLength: 1, maxLength: 80 },
       birthDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
@@ -39,10 +51,32 @@ export async function patientsRoutes(app: FastifyInstance) {
   app.get(
     '/patients',
     { preHandler: [app.authenticate] },
-    async () => {
+    async (request) => {
+      const user = request.currentUser;
+      const canSeeAll =
+        user.role === 'admin' ||
+        accountHasPermission(user, 'patients.viewAll');
+
+      const today = parseDateOnly(todayDateOnly());
       const patients = await prisma.patient.findMany({
+        where: canSeeAll
+          ? {}
+          : {
+              appointments: {
+                some: {
+                  date: today,
+                  status: {
+                    notIn: ['cancelada', 'no_asistio'],
+                  },
+                },
+              },
+            },
         orderBy: { createdAt: 'desc' },
+        include: {
+          registeredByUser: { select: { name: true, lastName: true } },
+        },
       });
+
       return patients.map(toPatientDto);
     },
   );
@@ -50,15 +84,17 @@ export async function patientsRoutes(app: FastifyInstance) {
   app.post<{ Body: CreatePatientBody }>(
     '/patients',
     {
-      preHandler: [
-        app.authenticate,
-        app.requireRoles('admin', 'recepcion'),
-      ],
+      preHandler: [app.authenticate, app.requirePermission('patients.create')],
       schema: createPatientSchema,
     },
     async (request, reply) => {
       const body = request.body;
-      const ci = body.ci?.trim() || null;
+      const ciType = body.ciType ?? 'V';
+      if (!isCiType(ciType)) {
+        throw badRequest('El tipo de cédula indicado no es válido.');
+      }
+
+      const ci = ciType === 'NP' ? null : normalizeCi(body.ci);
       const birthDate = body.birthDate
         ? parseDateOnly(body.birthDate)
         : null;
@@ -66,10 +102,27 @@ export async function patientsRoutes(app: FastifyInstance) {
         body.isMinor ??
         (birthDate ? ageFromDate(birthDate) < 18 : false);
 
+      if (ciType !== 'NP' && !ci) {
+        throw badRequest('Indica el número de cédula o selecciona "No posee".');
+      }
+
       if (isMinor && !body.guardianName?.trim()) {
         throw badRequest(
           'Debes indicar el nombre del representante para un menor de edad.',
         );
+      }
+
+      const currentUser = request.currentUser;
+      if (currentUser.patientLimit != null) {
+        const registeredCount = await prisma.patient.count({
+          where: { registeredBy: currentUser.id },
+        });
+
+        if (registeredCount >= currentUser.patientLimit) {
+          throw forbidden(
+            `Esta cuenta alcanzó su límite de ${currentUser.patientLimit} pacientes registrados.`,
+          );
+        }
       }
 
       if (ci) {
@@ -82,6 +135,7 @@ export async function patientsRoutes(app: FastifyInstance) {
       const patient = await prisma.patient.create({
         data: {
           ci,
+          ciType,
           name: body.name.trim(),
           lastName: body.lastName.trim(),
           birthDate,
@@ -94,6 +148,10 @@ export async function patientsRoutes(app: FastifyInstance) {
           guardianCi: isMinor
             ? body.guardianCi?.trim() || undefined
             : undefined,
+          registeredBy: currentUser.id,
+        },
+        include: {
+          registeredByUser: { select: { name: true, lastName: true } },
         },
       });
 
@@ -103,7 +161,12 @@ export async function patientsRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>(
     '/patients/:id',
-    { preHandler: [app.authenticate, app.requireRoles('admin')] },
+    {
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('patients.delete'),
+      ],
+    },
     async (request, reply) => {
       const patient = await prisma.patient.findUnique({
         where: { id: request.params.id },

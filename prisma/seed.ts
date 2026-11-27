@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { PERMISSIONS, DEFAULT_ROLE_PERMISSIONS } from '../src/lib/constants.js';
 
 const prisma = new PrismaClient();
 
@@ -13,7 +14,51 @@ const adminLastName = process.env.SEED_ADMIN_LASTNAME ?? 'Herrera';
 const adminCi = process.env.SEED_ADMIN_CI ?? '12345678';
 const forceUpdate = process.env.SEED_ADMIN_FORCE_UPDATE === 'true';
 
+const DEFAULT_SPECIALTIES = [
+  'Medicina General',
+  'Pediatría',
+  'Cardiología',
+  'Ginecología',
+  'Odontología',
+  'Dermatología',
+  'Oftalmología',
+  'Traumatología',
+  'Laboratorio',
+];
+
 async function main() {
+  await prisma.clinicSettings.upsert({
+    where: { id: 'default' },
+    update: {},
+    create: { id: 'default' },
+  });
+
+  for (const name of DEFAULT_SPECIALTIES) {
+    await prisma.specialty.upsert({
+      where: { name },
+      update: { active: true },
+      create: { name },
+    });
+  }
+
+  const accounts = await prisma.user.findMany({
+    where: { role: { not: 'admin' } },
+  });
+
+  for (const account of accounts) {
+    if (account.permissions.length === 0) {
+      const permissions =
+        DEFAULT_ROLE_PERMISSIONS[account.role as 'doctor' | 'recepcion'] ?? [];
+      await prisma.user.update({
+        where: { id: account.id },
+        data: { permissions },
+      });
+      console.log(
+        `Permisos iniciales asignados a ${account.email}: ${permissions.join(', ')}`,
+      );
+    }
+  }
+
   const existing = await prisma.user.findUnique({
     where: { email: adminEmail },
   });
@@ -32,6 +77,8 @@ async function main() {
     role: 'admin',
     area: 'Historias Médicas',
     active: true,
+    permissions: [...PERMISSIONS],
+    patientLimit: null,
   };
 
   const admin = existing
