@@ -15,6 +15,7 @@ import type { User } from '@prisma/client';
 interface LoginBody {
   email: string;
   password: string;
+  role?: string;
 }
 
 interface SetupAccountBody {
@@ -89,11 +90,15 @@ const loginSchema = {
   body: {
     type: 'object',
     additionalProperties: false,
-    required: ['email', 'password'],
-    properties: {
-      email: { type: 'string', minLength: 3, maxLength: 120 },
-      password: { type: 'string', minLength: 1, maxLength: 200 },
-    },
+      required: ['email', 'password'],
+      properties: {
+        email: { type: 'string', minLength: 3, maxLength: 120 },
+        password: { type: 'string', minLength: 1, maxLength: 200 },
+        role: {
+          type: 'string',
+          enum: ['jefe', 'admin', 'doctor', 'recepcion'],
+        },
+      },
   },
 } as const;
 
@@ -203,7 +208,14 @@ export async function authRoutes(app: FastifyInstance) {
       if (!passwordMatches) {
         return reply
           .code(401)
-          .send({ message: 'Correo o contraseña incorrectos.' });
+          .send({ message: 'Correo o contrase��a incorrectos.' });
+      }
+
+      if (request.body.role && request.body.role !== user.role) {
+        return reply.code(403).send({
+          message:
+            'Esas credenciales no pertenecen al rol seleccionado. Elige el rol correcto o usa la cuenta correspondiente.',
+        });
       }
 
       return issueSession(reply, user);
