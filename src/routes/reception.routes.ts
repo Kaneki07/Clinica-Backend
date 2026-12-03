@@ -25,7 +25,7 @@ const checkInSchema = {
     required: ['ci'],
     properties: {
       ci: { type: 'string', minLength: 1, maxLength: 30 },
-      ciType: { type: 'string', enum: ['V', 'E', 'J', 'P', 'NP'] },
+      ciType: { type: 'string', enum: ['V', 'E', 'M', 'N', 'SC'] },
       date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
     },
   },
@@ -71,7 +71,7 @@ export async function receptionRoutes(app: FastifyInstance) {
         where: {
           patientId: patient.id,
           date,
-          status: { notIn: ['cancelada', 'no_asistio'] },
+          status: { notIn: ['no_asistio'] },
         },
         include: {
           patient: {
@@ -89,15 +89,13 @@ export async function receptionRoutes(app: FastifyInstance) {
         throw notFound('El paciente no tiene citas registradas para ese día.');
       }
 
-      const alreadyPresent = ['confirmada', 'en_sala', 'atendida'].includes(
-        appointment.status,
-      );
+      const alreadyPresent = appointment.status === 'asistio';
 
       const updated =
         appointment.status === 'pendiente'
           ? await prisma.appointment.update({
               where: { id: appointment.id },
-              data: { status: 'confirmada' },
+              data: { status: 'asistio' },
               include: {
                 patient: {
                   select: {

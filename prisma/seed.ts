@@ -14,6 +14,14 @@ const adminLastName = process.env.SEED_ADMIN_LASTNAME ?? 'Herrera';
 const adminCi = process.env.SEED_ADMIN_CI ?? '12345678';
 const forceUpdate = process.env.SEED_ADMIN_FORCE_UPDATE === 'true';
 
+const jefeEmail = (process.env.SEED_JEFE_EMAIL ?? 'jefe@clinica.hidalgo')
+  .trim()
+  .toLowerCase();
+const jefePassword = process.env.SEED_JEFE_PASSWORD ?? 'Jefe1234!';
+const jefeName = process.env.SEED_JEFE_NAME ?? 'Jefe';
+const jefeLastName = process.env.SEED_JEFE_LASTNAME ?? 'Departamento';
+const jefeCi = process.env.SEED_JEFE_CI ?? '99999999';
+
 const DEFAULT_SPECIALTIES = [
   'Medicina General',
   'Pediatría',
@@ -48,7 +56,8 @@ async function main() {
   for (const account of accounts) {
     if (account.permissions.length === 0) {
       const permissions =
-        DEFAULT_ROLE_PERMISSIONS[account.role as 'doctor' | 'recepcion'] ?? [];
+        DEFAULT_ROLE_PERMISSIONS[account.role as 'doctor' | 'recepcion' | 'admin'] ??
+        [];
       await prisma.user.update({
         where: { id: account.id },
         data: { permissions },
@@ -59,11 +68,43 @@ async function main() {
     }
   }
 
+  const jefeExisting = await prisma.user.findUnique({
+    where: { email: jefeEmail },
+  });
+
+  if (!jefeExisting) {
+    const jefePasswordHash = await bcrypt.hash(jefePassword, 12);
+    const jefe = await prisma.user.create({
+      data: {
+        ci: jefeCi,
+        name: jefeName,
+        lastName: jefeLastName,
+        email: jefeEmail,
+        passwordHash: jefePasswordHash,
+        passwordView: jefePassword,
+        role: 'jefe',
+        area: 'Departamento',
+        active: true,
+        permissions: [...PERMISSIONS],
+        patientLimit: null,
+      },
+    });
+    console.log(`Cuenta de jefe creada: ${jefe.email} (${jefe.id})`);
+  }
+
   const existing = await prisma.user.findUnique({
     where: { email: adminEmail },
   });
 
   if (existing && !forceUpdate) {
+    const patch: Record<string, unknown> = {};
+    if (!existing.passwordView) patch.passwordView = adminPassword;
+    if (existing.permissions.length === 0) patch.permissions = [...PERMISSIONS];
+
+    if (Object.keys(patch).length > 0) {
+      await prisma.user.update({ where: { id: existing.id }, data: patch });
+    }
+
     console.log(`La cuenta administrativa ya existe: ${existing.email}`);
     return;
   }
@@ -74,6 +115,7 @@ async function main() {
     name: adminName,
     lastName: adminLastName,
     passwordHash,
+    passwordView: adminPassword,
     role: 'admin',
     area: 'Historias Médicas',
     active: true,

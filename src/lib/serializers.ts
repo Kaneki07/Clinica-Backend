@@ -23,11 +23,16 @@ export interface UserDto {
   active: boolean;
   permissions: Permission[];
   patientLimit?: number;
+  workDays: string[];
+  passwordView?: string;
   createdAt: string;
 }
 
-export function toUserDto(user: User): UserDto {
-  const { passwordHash: _passwordHash, ...rest } = user;
+export function toUserDto(
+  user: User,
+  options: { includeCredentials?: boolean } = {},
+): UserDto {
+  const { passwordHash: _passwordHash, passwordView, ...rest } = user;
   return {
     ...rest,
     specialty: rest.specialty ?? undefined,
@@ -35,6 +40,10 @@ export function toUserDto(user: User): UserDto {
     phone: rest.phone ?? undefined,
     permissions: effectivePermissions(user.role, user.permissions),
     patientLimit: rest.patientLimit ?? undefined,
+    workDays: rest.workDays ?? [],
+    ...(options.includeCredentials && passwordView
+      ? { passwordView }
+      : {}),
     createdAt: rest.createdAt.toISOString(),
   };
 }
@@ -50,7 +59,7 @@ export function toPatientDto(patient: PatientWithRegistrar) {
     birthDate: patient.birthDate
       ? patient.birthDate.toISOString().slice(0, 10)
       : null,
-    ciType: patient.ciType ?? (patient.ci ? undefined : 'NP'),
+    ciType: patient.ciType ?? (patient.ci ? undefined : 'SC'),
     guardianName: patient.guardianName ?? undefined,
     guardianCi: patient.guardianCi ?? undefined,
     phone: patient.phone ?? undefined,
@@ -86,7 +95,7 @@ export function toAppointmentDto(appointment: AppointmentWithRelations) {
     patientName: patient?.name,
     patientLastName: patient?.lastName,
     patientCi: patient?.ci ?? undefined,
-    patientCiType: patient?.ciType ?? (patient?.ci ? undefined : 'NP'),
+    patientCiType: patient?.ciType ?? (patient?.ci ? undefined : 'SC'),
     doctorName: doctor?.name,
     doctorLastName: doctor?.lastName,
     doctorSpecialty: doctor?.specialty ?? undefined,

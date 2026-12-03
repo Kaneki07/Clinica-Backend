@@ -4,9 +4,10 @@ import type { CreatableRole } from '../lib/constants.js';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   PERMISSIONS,
+  WORK_DAYS,
   type Permission,
 } from '../lib/constants.js';
-import { badRequest, conflict, notFound } from '../lib/http-errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
 import { toUserDto } from '../lib/serializers.js';
 import { getClinicSettings } from '../lib/settings.js';
@@ -24,13 +25,28 @@ interface CreateUserBody {
   password: string;
   permissions?: Permission[];
   patientLimit?: number | null;
+  workDays?: string[];
 }
 
 interface UpdateUserBody {
   active?: boolean;
   permissions?: Permission[];
   patientLimit?: number | null;
+  workDays?: string[];
+  specialty?: string;
+  phone?: string;
+  name?: string;
+  lastName?: string;
+  email?: string;
+  ci?: string;
+  password?: string;
 }
+
+const workDaysSchema = {
+  type: 'array',
+  items: { type: 'string', enum: [...WORK_DAYS] },
+  uniqueItems: true,
+} as const;
 
 const createUserSchema = {
   body: {
@@ -50,12 +66,14 @@ const createUserSchema = {
       permissions: {
         type: 'array',
         items: { type: 'string', enum: [...PERMISSIONS] },
+        uniqueItems: true,
       },
       patientLimit: {
         type: ['integer', 'null'],
         minimum: 0,
         maximum: 100000,
       },
+      workDays: workDaysSchema,
     },
   },
 } as const;
@@ -69,38 +87,79 @@ const updateUserSchema = {
       permissions: {
         type: 'array',
         items: { type: 'string', enum: [...PERMISSIONS] },
+        uniqueItems: true,
       },
       patientLimit: {
         type: ['integer', 'null'],
         minimum: 0,
         maximum: 100000,
       },
+      workDays: workDaysSchema,
+      specialty: { type: 'string', maxLength: 80 },
+      phone: { type: 'string', maxLength: 30 },
+      name: { type: 'string', minLength: 1, maxLength: 80 },
+      lastName: { type: 'string', minLength: 1, maxLength: 80 },
+      email: { type: 'string', minLength: 5, maxLength: 120 },
+      ci: { type: 'string', minLength: 3, maxLength: 30 },
+      password: { type: 'string', minLength: 8, maxLength: 200 },
     },
   },
 } as const;
 
+function assertCanManageTarget(
+  requesterRole: string,
+  targetRole: string,
+): void {
+  if (requesterRole === 'jefe') return;
+  if (targetRole === 'jefe' || targetRole === 'admin') {
+    throw forbidden(
+      'Solo el jefe del departamento puede gestionar cuentas de departamento.',
+    );
+  }
+}
+
 export async function usersRoutes(app: FastifyInstance) {
   app.get(
     '/users',
-    { preHandler: [app.authenticate, app.requireRoles('admin')] },
-    async () => {
+    {
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('users.manage'),
+      ],
+    },
+    async (request) => {
+      const includeCredentials = request.currentUser.role === 'jefe';
+      const canSeeDepartment = request.currentUser.role === 'jefe';
       const users = await prisma.user.findMany({
+        where: canSeeDepartment
+          ? {}
+          : { role: { in: ['doctor', 'recepcion'] } },
         orderBy: [{ role: 'asc' }, { name: 'asc' }],
       });
-      return users.map(toUserDto);
+      return users.map((user) => toUserDto(user, { includeCredentials }));
     },
   );
 
   app.post<{ Body: CreateUserBody }>(
     '/users',
     {
-      preHandler: [app.authenticate, app.requireRoles('admin')],
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('users.manage'),
+      ],
       schema: createUserSchema,
     },
     async (request, reply) => {
       const body = request.body;
+      const requester = request.currentUser;
       const email = normalizeEmail(body.email);
       const ci = body.ci.trim();
+
+      if (body.role === 'admin' && requester.role !== 'jefe') {
+        throw forbidden(
+          'Solo el jefe del departamento puede crear cuentas de departamento.',
+        );
+      }
 
       if (body.role === 'doctor' && !body.specialty?.trim()) {
         throw badRequest('La especialidad es obligatoria para un doctor.');
@@ -114,7 +173,7 @@ export async function usersRoutes(app: FastifyInstance) {
 
         if (adminCount >= settings.maxAdminAccounts) {
           throw badRequest(
-            `Solo se permiten ${settings.maxAdminAccounts} cuentas de administrador activas.`,
+            `Solo se permiten ${settings.maxAdminAccounts} cuentas departamentales activas.`,
           );
         }
       }
@@ -135,11 +194,13 @@ export async function usersRoutes(app: FastifyInstance) {
 
       const passwordHash = await bcrypt.hash(body.password, 12);
       const permissions =
-        body.role === 'admin'
-          ? [...PERMISSIONS]
+        body.role === 'doctor' || body.role === 'recepcion'
+          ? body.permissions && body.permissions.length > 0
+            ? body.permissions
+            : DEFAULT_ROLE_PERMISSIONS[body.role]
           : body.permissions && body.permissions.length > 0
             ? body.permissions
-            : DEFAULT_ROLE_PERMISSIONS[body.role];
+            : [...PERMISSIONS];
 
       const user = await prisma.user.create({
         data: {
@@ -148,78 +209,93 @@ export async function usersRoutes(app: FastifyInstance) {
           lastName: body.lastName.trim(),
           email,
           passwordHash,
+          passwordView: body.password,
           role: body.role,
           specialty:
             body.role === 'doctor' ? body.specialty?.trim() : undefined,
           area:
             body.role === 'recepcion'
               ? body.area?.trim() || 'Recepción'
-              : undefined,
+              : body.role === 'admin'
+                ? body.area?.trim() || 'Departamento'
+                : undefined,
           phone: body.phone?.trim() || undefined,
           active: true,
           permissions,
-          patientLimit:
-            body.role === 'admin' ? null : (body.patientLimit ?? null),
+          patientLimit: body.patientLimit ?? null,
+          workDays: body.role === 'doctor' ? (body.workDays ?? []) : [],
         },
       });
 
-      return reply.code(201).send(toUserDto(user));
+      return reply
+        .code(201)
+        .send(
+          toUserDto(user, {
+            includeCredentials: requester.role === 'jefe',
+          }),
+        );
     },
   );
 
   app.patch<{ Params: { id: string }; Body: UpdateUserBody }>(
     '/users/:id',
     {
-      preHandler: [app.authenticate, app.requireRoles('admin')],
+      preHandler: [
+        app.authenticate,
+        app.requirePermission('users.manage'),
+      ],
       schema: updateUserSchema,
     },
     async (request, reply) => {
       const { id } = request.params;
+      const body = request.body;
+      const requester = request.currentUser;
 
       const user = await prisma.user.findUnique({ where: { id } });
       if (!user) {
         throw notFound('La cuenta indicada no existe.');
       }
 
-      if (user.id === request.currentUser.id && request.body.active === false) {
+      assertCanManageTarget(requester.role, user.role);
+
+      if (user.id === requester.id && body.active === false) {
         throw badRequest('No puedes desactivar tu propia cuenta.');
       }
 
-      if (user.role === 'admin') {
-        if (request.body.active === false) {
-          throw badRequest(
-            'Las cuentas administrativas no se pueden desactivar desde este panel.',
-          );
-        }
-
-        if (
-          request.body.permissions !== undefined ||
-          request.body.patientLimit !== undefined
-        ) {
-          throw badRequest(
-            'Los permisos de una cuenta administradora no se pueden modificar.',
-          );
-        }
+      if (user.role === 'jefe') {
+        throw forbidden('La cuenta del jefe del departamento no se edita aquí.');
       }
 
-      await prisma.user.update({
-        where: { id },
-        data: {
-          ...(request.body.active !== undefined
-            ? { active: request.body.active }
-            : {}),
-          ...(request.body.permissions !== undefined &&
-          user.role !== 'admin'
-            ? { permissions: request.body.permissions }
-            : {}),
-          ...(request.body.patientLimit !== undefined &&
-          user.role !== 'admin'
-            ? { patientLimit: request.body.patientLimit }
-            : {}),
-        },
-      });
+      const data: Record<string, unknown> = {};
+
+      if (body.active !== undefined) data.active = body.active;
+      if (body.permissions !== undefined) data.permissions = body.permissions;
+      if (body.patientLimit !== undefined) data.patientLimit = body.patientLimit;
+      if (body.specialty !== undefined) {
+        data.specialty = body.specialty.trim() || null;
+      }
+      if (body.phone !== undefined) data.phone = body.phone.trim() || null;
+      if (body.name !== undefined) data.name = body.name.trim();
+      if (body.lastName !== undefined) data.lastName = body.lastName.trim();
+      if (body.email !== undefined) data.email = normalizeEmail(body.email);
+      if (body.ci !== undefined) data.ci = body.ci.trim();
+
+      if (body.workDays !== undefined) {
+        if (user.role !== 'doctor') {
+          throw badRequest('Los días de trabajo solo aplican a doctores.');
+        }
+        data.workDays = body.workDays;
+      }
+
+      if (body.password !== undefined) {
+        data.passwordHash = await bcrypt.hash(body.password, 12);
+        data.passwordView = body.password;
+      }
+
+      await prisma.user.update({ where: { id }, data });
 
       return reply.code(204).send();
     },
   );
 }
+

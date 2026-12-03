@@ -30,7 +30,7 @@ export async function doctorsRoutes(app: FastifyInstance) {
         where: { role: 'doctor', active: true },
         orderBy: [{ lastName: 'asc' }, { name: 'asc' }],
       });
-      return doctors.map(toUserDto);
+      return doctors.map((doctor) => toUserDto(doctor));
     },
   );
 

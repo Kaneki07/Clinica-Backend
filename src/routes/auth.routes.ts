@@ -10,6 +10,20 @@ interface LoginBody {
   password: string;
 }
 
+const cookieOptions = {
+  httpOnly: true,
+  secure: env.COOKIE_SECURE,
+  sameSite: env.COOKIE_SAME_SITE,
+  path: '/',
+} as const;
+
+function authCookie(token: string) {
+  return {
+    ...cookieOptions,
+    maxAge: env.COOKIE_MAX_AGE_SECONDS,
+  };
+}
+
 const loginSchema = {
   body: {
     type: 'object',
@@ -60,13 +74,11 @@ export async function authRoutes(app: FastifyInstance) {
         { expiresIn: env.JWT_EXPIRES_IN },
       );
 
-      reply.setCookie(env.COOKIE_NAME, token, {
-        httpOnly: true,
-        secure: env.COOKIE_SECURE,
-        sameSite: env.COOKIE_SAME_SITE,
-        path: '/',
-        maxAge: env.COOKIE_MAX_AGE_SECONDS,
-      });
+      reply.setCookie(
+        env.COOKIE_NAME,
+        token,
+        authCookie(token),
+      );
 
       return {
         user: toUserDto(user),
@@ -76,15 +88,26 @@ export async function authRoutes(app: FastifyInstance) {
   );
 
   app.post('/auth/logout', async (_request, reply) => {
-    reply.clearCookie(env.COOKIE_NAME, { path: '/' });
+    reply.clearCookie(env.COOKIE_NAME, cookieOptions);
     return reply.code(204).send();
   });
 
   app.get(
     '/auth/me',
     { preHandler: [app.authenticate] },
-    async (request) => ({
-      user: toUserDto(request.currentUser),
-    }),
+    async (request, reply) => {
+      const user = request.currentUser;
+      const token = await reply.jwtSign(
+        { sub: user.id, role: user.role },
+        { expiresIn: env.JWT_EXPIRES_IN },
+      );
+
+      reply.setCookie(env.COOKIE_NAME, token, authCookie(token));
+
+      return {
+        user: toUserDto(user),
+        token,
+      };
+    },
   );
 }

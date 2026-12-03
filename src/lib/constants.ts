@@ -1,15 +1,12 @@
-export const ROLES = ['admin', 'doctor', 'recepcion'] as const;
+export const ROLES = ['jefe', 'admin', 'doctor', 'recepcion'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const CREATABLE_ROLES = ['admin', 'doctor', 'recepcion'] as const;
+export const CREATABLE_ROLES = ['jefe', 'admin', 'doctor', 'recepcion'] as const;
 export type CreatableRole = (typeof CREATABLE_ROLES)[number];
 
 export const APPOINTMENT_STATUSES = [
   'pendiente',
-  'confirmada',
-  'en_sala',
-  'atendida',
-  'cancelada',
+  'asistio',
   'no_asistio',
 ] as const;
 export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
@@ -21,7 +18,7 @@ export const NOTIFICATION_TYPES = [
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
-export const CI_TYPES = ['V', 'E', 'J', 'P', 'NP'] as const;
+export const CI_TYPES = ['V', 'E', 'M', 'N', 'SC'] as const;
 export type CiType = (typeof CI_TYPES)[number];
 
 export const RECURRENCES = [
@@ -61,9 +58,10 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
 };
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
+  jefe: [...PERMISSIONS],
   admin: [...PERMISSIONS],
   doctor: ['patients.viewAll', 'appointments.manage', 'doctors.manage'],
-  recepcion: ['patients.create', 'appointments.manage', 'reception.checkin'],
+  recepcion: ['patients.create', 'reception.checkin'],
 };
 
 export function isPermission(value: unknown): value is Permission {
@@ -74,14 +72,15 @@ export function isPermission(value: unknown): value is Permission {
 }
 
 /**
- * Devuelve los permisos efectivos de una cuenta. Los administradores siempre
- * cuentan con todos los permisos y el resto usa los permisos guardados.
+ * Devuelve los permisos efectivos de una cuenta. El jefe del departamento
+ * siempre cuenta con todos los permisos; las cuentas de departamento (admin)
+ * y el resto usan los permisos guardados.
  */
 export function effectivePermissions(
   role: string,
   permissions: string[] | null | undefined,
 ): Permission[] {
-  if (role === 'admin') return [...PERMISSIONS];
+  if (role === 'jefe') return [...PERMISSIONS];
   return (permissions ?? []).filter(isPermission);
 }
 
@@ -96,8 +95,7 @@ export function accountHasPermission(
 
 export const ACTIVE_APPOINTMENT_STATUSES: AppointmentStatus[] = [
   'pendiente',
-  'confirmada',
-  'en_sala',
+  'asistio',
 ];
 
 /**
@@ -107,19 +105,43 @@ export const STATUS_TRANSITIONS: Record<
   AppointmentStatus,
   AppointmentStatus[]
 > = {
-  pendiente: ['confirmada', 'cancelada', 'no_asistio'],
-  confirmada: ['en_sala', 'cancelada', 'no_asistio'],
-  en_sala: ['atendida', 'cancelada', 'no_asistio'],
-  atendida: [],
-  cancelada: [],
+  pendiente: ['asistio', 'no_asistio'],
+  asistio: ['no_asistio'],
   no_asistio: [],
 };
 
 export const ROLE_LABELS: Record<Role, string> = {
-  admin: 'Administración',
+  jefe: 'Jefe del departamento',
+  admin: 'Departamento',
   doctor: 'Doctor',
   recepcion: 'Recepción',
 };
+
+export const WORK_DAYS = [
+  'mon',
+  'tue',
+  'wed',
+  'thu',
+  'fri',
+  'sat',
+  'sun',
+] as const;
+export type WorkDay = (typeof WORK_DAYS)[number];
+
+export function isWorkDay(value: unknown): value is WorkDay {
+  return (
+    typeof value === 'string' && (WORK_DAYS as readonly string[]).includes(value)
+  );
+}
+
+/** Convierte el día de la semana de una fecha (UTC) a la clave usada en workDays. */
+export function weekdayKey(date: Date): WorkDay {
+  return WORK_DAYS[(date.getUTCDay() + 6) % 7];
+}
+
+export function isPrivilegedRole(role: string): boolean {
+  return role === 'jefe';
+}
 
 export function isRole(value: unknown): value is Role {
   return typeof value === 'string' && (ROLES as readonly string[]).includes(value);

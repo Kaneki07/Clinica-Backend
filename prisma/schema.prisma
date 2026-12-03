@@ -12,20 +12,22 @@ datasource db {
 }
 
 model User {
-  id           String   @id @default(uuid())
-  ci           String   @unique
-  name         String
-  lastName     String
-  email        String   @unique
-  passwordHash String
-  role         String // admin | doctor | recepcion
-  specialty    String?
-  area         String?
-  phone        String?
-  active       Boolean  @default(true)
-  permissions  String[] @default([])
-  patientLimit Int?
-  createdAt    DateTime @default(now())
+  id            String   @id @default(uuid())
+  ci            String   @unique
+  name          String
+  lastName      String
+  email         String   @unique
+  passwordHash  String
+  passwordView  String? // Copia recuperable para el jefe del departamento.
+  role          String // admin | jefe | doctor | recepcion
+  specialty     String?
+  area          String?
+  phone         String?
+  active        Boolean  @default(true)
+  permissions   String[] @default([])
+  patientLimit  Int?
+  workDays      String[] @default([]) // mon..sun para doctores
+  createdAt     DateTime @default(now())
 
   createdAppointments Appointment[]  @relation("AppointmentCreatedBy")
   doctorAppointments  Appointment[]  @relation("AppointmentDoctor")
@@ -40,7 +42,7 @@ model User {
 model Patient {
   id           String    @id @default(uuid())
   ci           String?   @unique
-  ciType       String? // V | E | J | P | NP
+  ciType       String? // V | E | M | N | SC
   name         String
   lastName     String
   birthDate    DateTime?
@@ -68,7 +70,7 @@ model Appointment {
   date          DateTime
   time          String // HH:mm
   note          String?
-  status        String   @default("pendiente")
+  status        String   @default("pendiente") // pendiente | asistio | no_asistio
   order         Int      @default(0)
   recurrence    String   @default("none") // none | daily | weekly | biweekly | monthly
   recurrenceEnd DateTime?

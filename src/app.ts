@@ -97,6 +97,8 @@ export async function buildApp() {
         return;
       }
 
+      if (request.currentUser.role === 'jefe') return;
+
       if (!roles.includes(request.currentUser.role)) {
         await reply
           .code(403)
@@ -111,8 +113,6 @@ export async function buildApp() {
         await reply.code(401).send({ message: 'No autenticado.' });
         return;
       }
-
-      if (request.currentUser.role === 'admin') return;
 
       const allowed = permissions.some((permission) =>
         accountHasPermission(request.currentUser, permission),

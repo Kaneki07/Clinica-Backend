@@ -82,3 +82,5 @@ export async function settingsRoutes(app: FastifyInstance) {
     },
   );
 }
+
+

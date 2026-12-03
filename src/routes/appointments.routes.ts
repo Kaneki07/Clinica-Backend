@@ -8,7 +8,9 @@ import {
   accountHasPermission,
   isAppointmentStatus,
   isRecurrence,
+  isPrivilegedRole,
   STATUS_TRANSITIONS,
+  weekdayKey,
 } from '../lib/constants.js';
 import {
   badRequest,
@@ -73,14 +75,7 @@ const listSchema = {
       doctorId: { type: 'string' },
       status: {
         type: 'string',
-        enum: [
-          'pendiente',
-          'confirmada',
-          'en_sala',
-          'atendida',
-          'cancelada',
-          'no_asistio',
-        ],
+        enum: ['pendiente', 'asistio', 'no_asistio'],
       },
     },
   },
@@ -115,14 +110,7 @@ const updateSchema = {
     properties: {
       status: {
         type: 'string',
-        enum: [
-          'pendiente',
-          'confirmada',
-          'en_sala',
-          'atendida',
-          'cancelada',
-          'no_asistio',
-        ],
+        enum: ['pendiente', 'asistio', 'no_asistio'],
       },
       date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
@@ -150,7 +138,7 @@ async function assertDailyCapacity(date: Date, ignoreIds: string[] = []) {
   const count = await prisma.appointment.count({
     where: {
       date,
-      status: { notIn: ['cancelada', 'no_asistio'] },
+      status: { notIn: ['no_asistio'] },
       ...(ignoreIds.length > 0 ? { id: { notIn: ignoreIds } } : {}),
     },
   });
@@ -158,6 +146,20 @@ async function assertDailyCapacity(date: Date, ignoreIds: string[] = []) {
   if (count >= settings.dailyPatientLimit) {
     throw conflict(
       `Se alcanzó el límite de ${settings.dailyPatientLimit} pacientes para ese día.`,
+    );
+  }
+}
+
+function assertDoctorWorkDay(
+  doctor: { name: string; lastName: string; workDays: string[] },
+  date: Date,
+) {
+  if (doctor.workDays.length === 0) return;
+
+  const day = weekdayKey(date);
+  if (!doctor.workDays.includes(day)) {
+    throw badRequest(
+      `El doctor ${doctor.name} ${doctor.lastName} no atiende el día ${day}. Selecciona una fecha dentro de sus días de trabajo.`,
     );
   }
 }
@@ -173,7 +175,7 @@ async function assertDoctorSlot(
       doctorId,
       date,
       time,
-      status: { notIn: ['cancelada', 'no_asistio'] },
+      status: { notIn: ['no_asistio'] },
       ...(ignoreIds.length > 0 ? { id: { notIn: ignoreIds } } : {}),
     },
   });
@@ -191,11 +193,16 @@ export async function appointmentsRoutes(app: FastifyInstance) {
       schema: listSchema,
     },
     async (request) => {
-      const { doctorId, status } = request.query;
-      const isReception = request.currentUser.role === 'recepcion';
-      const date = isReception
+      const { status } = request.query;
+      const user = request.currentUser;
+      const isReception = user.role === 'recepcion';
+      const isDoctor = user.role === 'doctor';
+      const date = isReception || isDoctor
         ? todayDateOnly()
         : request.query.date || undefined;
+      const doctorId = isDoctor
+        ? user.id
+        : request.query.doctorId || undefined;
 
       const appointments = await prisma.appointment.findMany({
         where: {
@@ -269,7 +276,12 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         recurrenceEnd,
       );
 
+      const canOverrideWorkDays = isPrivilegedRole(request.currentUser.role);
+
       for (const currentDate of dates) {
+        if (!canOverrideWorkDays) {
+          assertDoctorWorkDay(doctor, currentDate);
+        }
         await assertDoctorSlot(doctor.id, currentDate, body.time);
         await assertDailyCapacity(currentDate);
       }
@@ -342,10 +354,13 @@ export async function appointmentsRoutes(app: FastifyInstance) {
           throw badRequest('El estado indicado no es válido.');
         }
 
-        if (
-          role !== 'admin' &&
-          !accountHasPermission(request.currentUser, 'appointments.manage')
-        ) {
+        if (role === 'doctor' || role === 'recepcion') {
+          throw forbidden(
+            'Solo el departamento gestiona el estado de las citas.',
+          );
+        }
+
+        if (!accountHasPermission(request.currentUser, 'appointments.manage')) {
           throw forbidden(
             'Tu cuenta no tiene permiso para gestionar las citas.',
           );
@@ -354,34 +369,6 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         const nextStatus = body.status;
         const currentStatus = appointment.status as AppointmentStatus;
 
-        if (role === 'doctor') {
-          if (!['en_sala', 'atendida'].includes(nextStatus)) {
-            throw forbidden(
-              'El doctor solo puede pasar al paciente a sala o marcarlo como atendido.',
-            );
-          }
-        }
-
-        if (role === 'recepcion') {
-          if (
-            ![
-              'confirmada',
-              'en_sala',
-              'atendida',
-              'cancelada',
-              'no_asistio',
-            ].includes(nextStatus)
-          ) {
-            throw forbidden(
-              'Recepción no puede asignar ese estado a la cita.',
-            );
-          }
-        }
-
-        if (!['admin', 'doctor', 'recepcion'].includes(role)) {
-          throw forbidden();
-        }
-
         if (!STATUS_TRANSITIONS[currentStatus]?.includes(nextStatus)) {
           throw badRequest(
             `No se puede cambiar una cita de "${currentStatus}" a "${nextStatus}".`,
@@ -389,8 +376,19 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         }
       }
 
-      if (hasScheduleChanges && role !== 'admin') {
-        throw forbidden('Solo administración puede ajustar una cita.');
+      if (hasScheduleChanges && (role === 'doctor' || role === 'recepcion')) {
+        throw forbidden(
+          'Solo el departamento puede reprogramar citas.',
+        );
+      }
+
+      if (
+        hasScheduleChanges &&
+        !accountHasPermission(request.currentUser, 'appointments.manage')
+      ) {
+        throw forbidden(
+          'Tu cuenta no tiene permiso para ajustar una cita.',
+        );
       }
 
       if (hasScheduleChanges) {
@@ -403,14 +401,14 @@ export async function appointmentsRoutes(app: FastifyInstance) {
         const nextTime = body.time ?? appointment.time;
         const nextDoctorId = body.doctorId ?? appointment.doctorId;
 
-        if (body.doctorId !== undefined) {
-          const doctor = await prisma.user.findUnique({
-            where: { id: body.doctorId },
-          });
-          if (!doctor || doctor.role !== 'doctor' || !doctor.active) {
-            throw notFound('El doctor indicado no existe o está inactivo.');
-          }
+        const nextDoctor = await prisma.user.findUnique({
+          where: { id: nextDoctorId },
+        });
+        if (!nextDoctor || nextDoctor.role !== 'doctor' || !nextDoctor.active) {
+          throw notFound('El doctor indicado no existe o está inactivo.');
         }
+
+        const canOverrideWorkDays = isPrivilegedRole(role);
 
         if (body.applyToSeries && appointment.seriesId) {
           const series = await prisma.appointment.findMany({
@@ -427,6 +425,9 @@ export async function appointmentsRoutes(app: FastifyInstance) {
             const shifted = new Date(item.date.getTime());
             shifted.setUTCDate(shifted.getUTCDate() + dayDelta);
 
+            if (!canOverrideWorkDays) {
+              assertDoctorWorkDay(nextDoctor, shifted);
+            }
             await assertDoctorSlot(
               nextDoctorId,
               shifted,
@@ -459,6 +460,9 @@ export async function appointmentsRoutes(app: FastifyInstance) {
             }),
           );
         } else {
+          if (!canOverrideWorkDays) {
+            assertDoctorWorkDay(nextDoctor, nextDate);
+          }
           await assertDoctorSlot(
             nextDoctorId,
             nextDate,
