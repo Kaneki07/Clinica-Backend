@@ -35,22 +35,21 @@ el health check en `http://localhost:4000/api/health`.
 > ejecuta el seed automáticamente. Si prefieres hacerlo por separado, usa
 > `npm run db:deploy` y luego `npm run db:seed`.
 
-### Cuenta administrativa inicial
+### Cuentas privilegiadas iniciales
 
-Se crea con `npm run db:seed` usando las variables `SEED_ADMIN_*` del archivo
-`.env`:
+El seed ya **no crea** cuentas `jefe` ni `admin` y ya no usa variables
+`SEED_ADMIN_*`. Las cuentas privilegiadas se crean una sola vez desde el
+asistente privado del frontend (`/setup`) y sus contraseñas nunca pasan por
+`.env` ni por la consola del servidor.
 
-```text
-Correo:     admin@clinica.hidalgo
-Contraseña: Admin1234!
-```
+- El endpoint `POST /api/auth/setup` solo responde mientras no exista ninguna
+  cuenta `jefe` o `admin`; después devuelve `409`.
+- Al crear las cuentas se generan códigos de recuperación de un solo uso.
+- El seed solo prepara configuración, especialidades y permisos por defecto.
 
-Si la cuenta ya existe, el seed no la modifica. Para forzar la actualización
-(por ejemplo, cambiar la contraseña) configura `SEED_ADMIN_FORCE_UPDATE=true`.
-
-En Render el seed se ejecuta automáticamente al arrancar (`start:prod`), así
-que no necesitas la Shell. Cambia la contraseña y el secreto JWT antes de
-desplegar en producción.
+En Render el seed se ejecuta automáticamente al arrancar (`start:prod`). Tras el
+primer despliegue, entra a `/setup` desde el frontend y completa la
+configuración. Cambia el secreto JWT antes de publicar en producción.
 
 ## Scripts
 
@@ -65,7 +64,7 @@ desplegar en producción.
 | `npm run db:deploy`   | Aplica migraciones existentes (producción).       |
 | `npm run db:setup`    | Migra y ejecuta el seed en un solo paso.          |
 | `npm run db:push`     | Sincroniza el esquema sin crear migración.        |
-| `npm run db:seed`     | Crea la cuenta admin (no la modifica si existe).  |
+| `npm run db:seed`     | Prepara configuraci�n, especialidades y permisos. |
 | `npm run db:studio`   | Abre Prisma Studio.                               |
 | `npm run db:reset`    | Reinicia la base y vuelve a ejecutar el seed.     |
 
@@ -133,12 +132,21 @@ Base: `/api`. Todas las respuestas son JSON salvo los `204 No Content`.
 
 ### Autenticación
 
-| Método | Ruta             | Acceso        | Descripción                    |
-| ------ | ---------------- | ------------- | ------------------------------ |
-| POST   | `/auth/login`    | Público       | Inicia sesión y crea la cookie |
-| POST   | `/auth/logout`   | Público       | Limpia la cookie               |
-| GET    | `/auth/me`       | Autenticado   | Usuario de la sesión           |
-| GET    | `/health`        | Público       | Estado del servicio            |
+| Método | Ruta                          | Acceso        | Descripción                                   |
+| ------ | ----------------------------- | ------------- | --------------------------------------------- |
+| POST   | `/auth/login`                 | Público       | Inicia sesión y crea la cookie                |
+| POST   | `/auth/logout`                | Público       | Limpia la cookie                              |
+| GET    | `/auth/me`                    | Autenticado   | Usuario de la sesión                          |
+| GET    | `/auth/setup/status`          | Público       | Indica si falta la configuración inicial      |
+| POST   | `/auth/setup`                 | Público*      | Crea jefe/administrador solo una vez          |
+| POST   | `/auth/recover`               | Público       | Cambia contraseña con código de recuperación  |
+| POST   | `/auth/recovery-requests`     | Público       | Registra solicitud sin código                 |
+| GET    | `/auth/recovery-requests`     | Jefe          | Lista solicitudes pendientes                  |
+| PATCH  | `/auth/recovery-requests/:id` | Jefe          | Aprueba o rechaza una solicitud               |
+| POST   | `/auth/change-password`       | Autenticado   | Cambia la contraseña temporal                 |
+| GET    | `/health`                     | Público       | Estado del servicio                           |
+
+\* Solo mientras no exista ninguna cuenta `jefe` o `admin`.
 
 ### Cuentas y doctores
 
@@ -234,7 +242,7 @@ termina en `?sslmode=require`.
 # Aplicar las migraciones versionadas (producción)
 npm run db:deploy
 
-# Crear/actualizar la cuenta administrativa inicial
+# Preparar configuraci�n y especialidades
 npm run db:seed
 
 # Ambos pasos juntos
@@ -253,10 +261,10 @@ cambios en `prisma/schema.prisma` y ejecuta el seed.
    - **Start Command**: `npm run start:prod`
    - **Health Check Path**: `/api/health`
 3. Configura las variables de entorno en el panel de Render (ver tabla abajo).
-4. El seed se ejecuta automáticamente en cada arranque (`start:prod`): crea la
-   cuenta admin si no existe y no la modifica si ya existe. No necesitas la
-   Shell de Render. Para forzar el cambio de contraseña, define
-   `SEED_ADMIN_FORCE_UPDATE=true` y vuelve a desplegar.
+4. El seed se ejecuta automáticamente en cada arranque (`start:prod`): prepara
+   configuración y especialidades, pero **no crea cuentas privilegiadas**.
+   Después del primer despliegue, entra a `/setup` desde el frontend y crea el
+   jefe y el administrador una sola vez.
 
 > En el plan gratuito el servicio se suspende por inactividad. La primera
 > petición puede tardar ~50 s o fallar con CORS/404 mientras despierta. Usa un
@@ -281,12 +289,9 @@ cambios en `prisma/schema.prisma` y ejecuta el seed.
 | `COOKIE_SECURE`       | `true`                                                                |
 | `COOKIE_SAME_SITE`    | `none` si el frontend está en otro dominio                            |
 | `CORS_ORIGIN`         | Dominio exacto del frontend, p. ej. `https://clinica-web.onrender.com` |
-| `SEED_ADMIN_EMAIL`    | Correo del administrador inicial                                      |
-| `SEED_ADMIN_PASSWORD` | Contraseña del administrador inicial                                  |
-| `SEED_ADMIN_NAME`     | Nombre del administrador inicial                                      |
-| `SEED_ADMIN_LASTNAME` | Apellido del administrador inicial                                    |
-| `SEED_ADMIN_CI`       | Cédula del administrador inicial                                      |
-| `SEED_ADMIN_FORCE_UPDATE` | `true` solo para forzar la actualización del admin existente      |
+
+> No se requieren variables `SEED_ADMIN_*`. Las cuentas privilegiadas se crean
+> desde `/setup` del frontend una sola vez.
 
 Si backend y frontend comparten dominio puedes usar `COOKIE_SAME_SITE="lax"`.
 Con dominios distintos (lo habitual en Render) usa `none` y
@@ -306,7 +311,7 @@ Con el servidor en marcha:
 ```bash
 curl -i -c cookies.txt -X POST http://localhost:4000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@clinica.hidalgo","password":"Admin1234!"}'
+  -d '{"email":"jefe@clinica.hidalgo","password":"LA_QUE_DEFINISTE_EN_SETUP"}'
 
 curl -b cookies.txt http://localhost:4000/api/auth/me
 curl -b cookies.txt http://localhost:4000/api/patients
@@ -317,7 +322,7 @@ En PowerShell:
 ```powershell
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 Invoke-RestMethod -Uri "http://localhost:4000/api/auth/login" -Method Post `
-  -Body (@{ email = "admin@clinica.hidalgo"; password = "Admin1234!" } | ConvertTo-Json) `
+  -Body (@{ email = "jefe@clinica.hidalgo"; password = "LA_QUE_DEFINISTE_EN_SETUP" } | ConvertTo-Json) `
   -ContentType "application/json" -WebSession $session
 
 Invoke-RestMethod -Uri "http://localhost:4000/api/auth/me" -WebSession $session
@@ -328,7 +333,7 @@ IntelliJ.
 
 ## Seguridad y despliegue
 
-- Cambia `JWT_SECRET` y `SEED_ADMIN_PASSWORD` antes de publicar.
+- Cambia `JWT_SECRET` antes de publicar y completa `/setup` de inmediato.
 - Usa HTTPS y `COOKIE_SECURE=true` en producción.
 - Ajusta `CORS_ORIGIN` al dominio real del frontend.
 - El login tiene rate limit (10 intentos por minuto por IP).

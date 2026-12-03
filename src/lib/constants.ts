@@ -37,6 +37,7 @@ export const PERMISSIONS = [
   'appointments.create',
   'appointments.manage',
   'appointments.delete',
+  'appointments.saturday',
   'users.manage',
   'settings.manage',
   'reception.checkin',
@@ -51,6 +52,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'appointments.create': 'Registrar citas',
   'appointments.manage': 'Gestionar la cola de citas',
   'appointments.delete': 'Eliminar citas',
+  'appointments.saturday': 'Agendar citas los sábados',
   'users.manage': 'Administrar cuentas',
   'settings.manage': 'Cambiar configuración',
   'reception.checkin': 'Confirmar llegada de pacientes',
@@ -59,7 +61,17 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   jefe: [...PERMISSIONS],
-  admin: [...PERMISSIONS],
+  admin: [
+    'patients.create',
+    'patients.viewAll',
+    'patients.delete',
+    'appointments.create',
+    'appointments.manage',
+    'appointments.delete',
+    'users.manage',
+    'reception.checkin',
+    'doctors.manage',
+  ],
   doctor: ['patients.viewAll', 'appointments.manage', 'doctors.manage'],
   recepcion: ['patients.create', 'reception.checkin'],
 };

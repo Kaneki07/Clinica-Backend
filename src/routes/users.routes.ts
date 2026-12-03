@@ -9,6 +9,7 @@ import {
 } from '../lib/constants.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/http-errors.js';
 import { prisma } from '../lib/prisma.js';
+import { generateRecoveryCode } from '../lib/recovery.js';
 import { toUserDto } from '../lib/serializers.js';
 import { getClinicSettings } from '../lib/settings.js';
 import { normalizeEmail } from '../lib/validation.js';
@@ -128,7 +129,6 @@ export async function usersRoutes(app: FastifyInstance) {
       ],
     },
     async (request) => {
-      const includeCredentials = request.currentUser.role === 'jefe';
       const canSeeDepartment = request.currentUser.role === 'jefe';
       const users = await prisma.user.findMany({
         where: canSeeDepartment
@@ -136,7 +136,7 @@ export async function usersRoutes(app: FastifyInstance) {
           : { role: { in: ['doctor', 'recepcion'] } },
         orderBy: [{ role: 'asc' }, { name: 'asc' }],
       });
-      return users.map((user) => toUserDto(user, { includeCredentials }));
+      return users.map((user) => toUserDto(user));
     },
   );
 
@@ -158,6 +158,12 @@ export async function usersRoutes(app: FastifyInstance) {
       if (body.role === 'admin' && requester.role !== 'jefe') {
         throw forbidden(
           'Solo el jefe del departamento puede crear cuentas de departamento.',
+        );
+      }
+
+      if (body.permissions !== undefined && requester.role !== 'jefe') {
+        throw forbidden(
+          'Solo el jefe del departamento puede asignar permisos a las cuentas.',
         );
       }
 
@@ -193,6 +199,8 @@ export async function usersRoutes(app: FastifyInstance) {
       }
 
       const passwordHash = await bcrypt.hash(body.password, 12);
+      const recoveryCode = generateRecoveryCode();
+      const recoveryCodeHash = await bcrypt.hash(recoveryCode, 12);
       const permissions =
         body.role === 'doctor' || body.role === 'recepcion'
           ? body.permissions && body.permissions.length > 0
@@ -209,7 +217,7 @@ export async function usersRoutes(app: FastifyInstance) {
           lastName: body.lastName.trim(),
           email,
           passwordHash,
-          passwordView: body.password,
+          recoveryCodeHash,
           role: body.role,
           specialty:
             body.role === 'doctor' ? body.specialty?.trim() : undefined,
@@ -227,13 +235,10 @@ export async function usersRoutes(app: FastifyInstance) {
         },
       });
 
-      return reply
-        .code(201)
-        .send(
-          toUserDto(user, {
-            includeCredentials: requester.role === 'jefe',
-          }),
-        );
+      return reply.code(201).send({
+        ...toUserDto(user),
+        recoveryCode,
+      });
     },
   );
 
@@ -250,6 +255,12 @@ export async function usersRoutes(app: FastifyInstance) {
       const { id } = request.params;
       const body = request.body;
       const requester = request.currentUser;
+
+      if (body.permissions !== undefined && requester.role !== 'jefe') {
+        throw forbidden(
+          'Solo el jefe del departamento puede asignar permisos a las cuentas.',
+        );
+      }
 
       const user = await prisma.user.findUnique({ where: { id } });
       if (!user) {
@@ -287,12 +298,21 @@ export async function usersRoutes(app: FastifyInstance) {
         data.workDays = body.workDays;
       }
 
+      let recoveryCode: string | null = null;
+
       if (body.password !== undefined) {
+        recoveryCode = generateRecoveryCode();
         data.passwordHash = await bcrypt.hash(body.password, 12);
-        data.passwordView = body.password;
+        data.recoveryCodeHash = await bcrypt.hash(recoveryCode, 12);
+        data.mustChangePassword = true;
+        data.sessionVersion = { increment: 1 };
       }
 
       await prisma.user.update({ where: { id }, data });
+
+      if (recoveryCode) {
+        return reply.send({ recoveryCode });
+      }
 
       return reply.code(204).send();
     },

@@ -16,10 +16,12 @@ model User {
   ci            String   @unique
   name          String
   lastName      String
-  email         String   @unique
-  passwordHash  String
-  passwordView  String? // Copia recuperable para el jefe del departamento.
-  role          String // admin | jefe | doctor | recepcion
+  email              String   @unique
+  passwordHash       String
+  recoveryCodeHash   String? // Hash del código de recuperación entregado al trabajador.
+  mustChangePassword Boolean  @default(false)
+  sessionVersion     Int      @default(0) // Invalida tokens al cambiar contraseña.
+  role               String // admin | jefe | doctor | recepcion
   specialty     String?
   area          String?
   phone         String?
@@ -34,9 +36,26 @@ model User {
   registeredPatients  Patient[]      @relation("PatientRegisteredBy")
   notifications       Notification[]
   doctorStatus        DoctorStatus?
+  recoveryRequests    PasswordRecoveryRequest[] @relation("RecoveryRequestUser")
 
   @@index([role, active])
   @@map("users")
+}
+
+model PasswordRecoveryRequest {
+  id         String    @id @default(uuid())
+  userId     String
+  status     String    @default("pending") // pending | resolved | rejected
+  note       String?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+  resolvedBy String?
+
+  user User @relation("RecoveryRequestUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([userId])
+  @@map("password_recovery_requests")
 }
 
 model Patient {

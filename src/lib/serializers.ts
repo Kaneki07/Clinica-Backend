@@ -24,15 +24,21 @@ export interface UserDto {
   permissions: Permission[];
   patientLimit?: number;
   workDays: string[];
-  passwordView?: string;
+  mustChangePassword: boolean;
+  recoveryCode?: string;
   createdAt: string;
 }
 
 export function toUserDto(
   user: User,
-  options: { includeCredentials?: boolean } = {},
+  options: { includeCredentials?: boolean; recoveryCode?: string } = {},
 ): UserDto {
-  const { passwordHash: _passwordHash, passwordView, ...rest } = user;
+  const {
+    passwordHash: _passwordHash,
+    recoveryCodeHash: _recoveryCodeHash,
+    sessionVersion: _sessionVersion,
+    ...rest
+  } = user;
   return {
     ...rest,
     specialty: rest.specialty ?? undefined,
@@ -41,8 +47,8 @@ export function toUserDto(
     permissions: effectivePermissions(user.role, user.permissions),
     patientLimit: rest.patientLimit ?? undefined,
     workDays: rest.workDays ?? [],
-    ...(options.includeCredentials && passwordView
-      ? { passwordView }
+    ...(options.includeCredentials && options.recoveryCode
+      ? { recoveryCode: options.recoveryCode }
       : {}),
     createdAt: rest.createdAt.toISOString(),
   };

@@ -87,6 +87,13 @@ export async function buildApp() {
       return;
     }
 
+    if ((request.user.sessionVersion ?? 0) !== user.sessionVersion) {
+      await reply
+        .code(401)
+        .send({ message: 'La sesión expiró. Inicia sesión nuevamente.' });
+      return;
+    }
+
     request.currentUser = user;
   });
 

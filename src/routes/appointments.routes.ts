@@ -150,6 +150,18 @@ async function assertDailyCapacity(date: Date, ignoreIds: string[] = []) {
   }
 }
 
+function assertSaturdayAuthorization(
+  account: { role: string; permissions: string[] },
+  date: Date,
+) {
+  if (weekdayKey(date) !== 'sat') return;
+  if (accountHasPermission(account, 'appointments.saturday')) return;
+
+  throw forbidden(
+    'Los sábados solo se agendan con autorización del jefe del departamento.',
+  );
+}
+
 function assertDoctorWorkDay(
   doctor: { name: string; lastName: string; workDays: string[] },
   date: Date,
@@ -279,6 +291,7 @@ export async function appointmentsRoutes(app: FastifyInstance) {
       const canOverrideWorkDays = isPrivilegedRole(request.currentUser.role);
 
       for (const currentDate of dates) {
+        assertSaturdayAuthorization(request.currentUser, currentDate);
         if (!canOverrideWorkDays) {
           assertDoctorWorkDay(doctor, currentDate);
         }
@@ -425,6 +438,7 @@ export async function appointmentsRoutes(app: FastifyInstance) {
             const shifted = new Date(item.date.getTime());
             shifted.setUTCDate(shifted.getUTCDate() + dayDelta);
 
+            assertSaturdayAuthorization(request.currentUser, shifted);
             if (!canOverrideWorkDays) {
               assertDoctorWorkDay(nextDoctor, shifted);
             }
@@ -460,6 +474,7 @@ export async function appointmentsRoutes(app: FastifyInstance) {
             }),
           );
         } else {
+          assertSaturdayAuthorization(request.currentUser, nextDate);
           if (!canOverrideWorkDays) {
             assertDoctorWorkDay(nextDoctor, nextDate);
           }
